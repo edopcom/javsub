@@ -1,0 +1,52 @@
+name: gemini-video-analysis
+on:
+  push:
+    branches: [ccr-b7e3790f-8uonh0]
+    paths: [transcribe/gemini-run.txt]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Call Gemini with YouTube URL
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          lines = open("transcribe/gemini-run.txt", encoding="utf-8").read().splitlines()
+          url, model = lines[0].strip(), (lines[1].strip() if len(lines) > 1 and lines[1].strip() else "gemini-4-hydrogen")
+          prompt = open("transcribe/gemini-prompt.txt", encoding="utf-8").read()
+          body = {"model": model, "input": [{"type": "video", "uri": url}, {"type": "text", "text": prompt}]}
+          req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/interactions",
+              data=json.dumps(body).encode(), method="POST",
+              headers={"x-goog-api-key": os.environ.get("GEMINI_API_KEY", ""), "Content-Type": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=900) as r: raw, code = r.read().decode(), r.status
+          except urllib.error.HTTPError as e: raw, code = e.read().decode(), e.code
+          open("transcribe/gemini-raw.json", "w", encoding="utf-8").write(raw)
+          texts = []
+          def walk(o):
+              if isinstance(o, dict):
+                  if o.get("type") == "text" and isinstance(o.get("text"), str): texts.append(o["text"])
+                  for v in o.values(): walk(v)
+              elif isinstance(o, list):
+                  for v in o: walk(v)
+          try:
+              d = json.loads(raw); texts = [d["output_text"]] if isinstance(d.get("output_text"), str) else []
+              if not texts: walk(d.get("outputs", d))
+          except Exception: pass
+          open("transcribe/gemini-output.md", "w", encoding="utf-8").write(f"<!-- HTTP {code}, model {model} -->\n" + "\n".join(texts))
+          print("HTTP", code)
+          PY
+      - name: Commit results
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add transcribe/
+          git commit -m "Add Gemini video analysis output" || exit 0
+          git push
