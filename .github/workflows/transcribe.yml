@@ -1,0 +1,49 @@
+name: transcribe-youtube
+on:
+  push:
+    branches: [ccr-b7e3790f-8uonh0]
+    paths: [.github/workflows/transcribe.yml, transcribe/request.txt]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: denoland/setup-deno@v2
+        with: { deno-version: v2.x }
+      - name: Install
+        run: pip install -q "yt-dlp[default]" faster-whisper
+      - name: Download audio
+        id: dl
+        continue-on-error: true
+        run: |
+          mkdir -p transcribe
+          URL=$(head -1 transcribe/request.txt)
+          python -m yt_dlp -f "bestaudio[ext=m4a]/bestaudio" -o "audio.%(ext)s" "$URL" 2>&1 | tee transcribe/download.log
+          ls audio.* 
+      - name: Transcribe
+        if: steps.dl.outcome == 'success'
+        run: |
+          cat > /tmp/t.py <<'PY'
+          import glob
+          from faster_whisper import WhisperModel
+          m = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
+          segs, info = m.transcribe(glob.glob("audio.*")[0], language="ko", vad_filter=True, beam_size=5)
+          def ts(s): return f"{int(s//60):02d}:{s%60:05.2f}"
+          with open("transcribe/transcript.txt", "w") as f:
+              for s in segs:
+                  f.write(f"[{ts(s.start)} - {ts(s.end)}] {s.text.strip()}\n")
+          PY
+          python /tmp/t.py 2>&1 | tail -5
+      - name: Commit results
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add transcribe/
+          git commit -m "Add transcription output" || exit 0
+          git push
